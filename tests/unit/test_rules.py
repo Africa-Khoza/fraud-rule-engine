@@ -30,6 +30,20 @@ class TestHighAmountRule:
     def test_does_not_trigger_below_threshold(self) -> None:
         assert self.rule.evaluate(make_event(amount=Decimal("9999.99")), FakeHistory()) is None
 
+    def test_per_currency_threshold_overrides_default(self) -> None:
+        rule = HighAmountRule(
+            threshold=Decimal("10000"),
+            currency_thresholds={"USD": Decimal("1000"), "JPY": Decimal("1500000")},
+        )
+
+        usd = rule.evaluate(make_event(amount=Decimal("1000"), currency="USD"), FakeHistory())
+        assert usd is not None
+        assert "1000 USD threshold" in usd.reason
+        jpy = make_event(amount=Decimal("50000"), currency="JPY")
+        assert rule.evaluate(jpy, FakeHistory()) is None
+        zar = make_event(amount=Decimal("10000"), currency="ZAR")
+        assert rule.evaluate(zar, FakeHistory()) is not None
+
 
 class TestHighRiskCategoryRule:
     rule = HighRiskCategoryRule(categories={"gambling", "crypto"})
@@ -146,3 +160,18 @@ class TestAmountDeviationRule:
         history = self._history("10", "10", "10", category="coffee")
 
         assert self.rule.evaluate(make_event(amount=Decimal("5000")), history) is None
+
+    def test_only_compares_same_currency(self) -> None:
+        # 10 USD spends say nothing about a 5000 ZAR one: amounts are not FX-converted.
+        history = FakeHistory(
+            [
+                make_event(amount=Decimal("10"), currency="USD", occurred_at=BASE_TIME - minutes(i))
+                for i in range(1, 4)
+            ]
+        )
+
+        assert self.rule.evaluate(make_event(amount=Decimal("5000")), history) is None
+        assert (
+            self.rule.evaluate(make_event(amount=Decimal("5000"), currency="USD"), history)
+            is not None
+        )

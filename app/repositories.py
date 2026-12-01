@@ -9,13 +9,10 @@ from decimal import Decimal
 from sqlalchemy import ColumnElement, func, select, text, tuple_
 from sqlalchemy.orm import Session
 
+from app.core.exceptions import InvalidQueryError
 from app.core.time import ensure_utc
 from app.models import FraudFlag, Transaction
 from app.rules import AmountStats, PriorTransaction
-
-
-class InvalidCursorError(ValueError):
-    pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,7 +36,7 @@ class PageCursor:
                 id=uuid.UUID(data["i"]),
             )
         except (binascii.Error, ValueError, KeyError, TypeError) as exc:
-            raise InvalidCursorError("Invalid pagination cursor") from exc
+            raise InvalidQueryError("Invalid pagination cursor") from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +48,10 @@ class TransactionFilters:
     rule_name: str | None = None
     occurred_from: datetime | None = None
     occurred_to: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if self.occurred_from and self.occurred_to and self.occurred_from > self.occurred_to:
+            raise InvalidQueryError("occurred_from must not be after occurred_to")
 
 
 class TransactionRepository:
@@ -71,7 +72,7 @@ class TransactionRepository:
 
         Without this, concurrent events for one account could not see each other and
         history-based rules (velocity, geo-velocity) would undercount bursts. The wait is
-        bounded by the statement timeout. No-op on non-PostgreSQL backends (tests).
+        bounded by the lock timeout. No-op on non-PostgreSQL backends (tests).
         """
         if self._session.get_bind().dialect.name != "postgresql":
             return
@@ -143,11 +144,12 @@ class TransactionRepository:
         return PriorTransaction(country=row.country, occurred_at=ensure_utc(row.occurred_at))
 
     def category_amount_stats(
-        self, account_id: str, category: str, since: datetime, until: datetime
+        self, account_id: str, category: str, currency: str, since: datetime, until: datetime
     ) -> AmountStats:
         stmt = select(func.count(Transaction.id), func.avg(Transaction.amount)).where(
             Transaction.account_id == account_id,
             Transaction.merchant_category == category,
+            Transaction.currency == currency,
             Transaction.occurred_at >= since,
             Transaction.occurred_at <= until,
         )

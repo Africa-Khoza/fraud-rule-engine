@@ -8,22 +8,35 @@ from app.rules.base import FraudRule, RuleResult, Severity, TransactionEvent, Tr
 
 class HighAmountRule(FraudRule):
     name = "high_amount"
-    description = "Transaction amount is at or above a fixed threshold."
+    description = (
+        "Transaction amount is at or above a fixed threshold (per currency where configured)."
+    )
     severity = Severity.HIGH
     score = 40
 
-    def __init__(self, threshold: Decimal) -> None:
+    def __init__(
+        self, threshold: Decimal, currency_thresholds: Mapping[str, Decimal] | None = None
+    ) -> None:
+        # Amounts are in the event's own currency; there is no FX conversion, so currencies
+        # whose unit differs greatly in value from the default need their own threshold.
         self.threshold = threshold
+        self.currency_thresholds = dict(currency_thresholds or {})
 
     @property
     def parameters(self) -> Mapping[str, Any]:
-        return {"threshold": str(self.threshold)}
+        return {
+            "threshold": str(self.threshold),
+            "currency_thresholds": {
+                currency: str(value) for currency, value in sorted(self.currency_thresholds.items())
+            },
+        }
 
     def evaluate(self, event: TransactionEvent, history: TransactionHistory) -> RuleResult | None:
-        if event.amount >= self.threshold:
+        threshold = self.currency_thresholds.get(event.currency, self.threshold)
+        if event.amount >= threshold:
             return self._hit(
                 f"Amount {event.amount} {event.currency} is at or above the "
-                f"{self.threshold} threshold."
+                f"{threshold} {event.currency} threshold."
             )
         return None
 
@@ -129,7 +142,8 @@ class GeoVelocityRule(FraudRule):
 class AmountDeviationRule(FraudRule):
     name = "amount_deviation"
     description = (
-        "Amount is far above the account's recent average spend in the same merchant category."
+        "Amount is far above the account's recent average spend in the same merchant category "
+        "and currency."
     )
     severity = Severity.MEDIUM
     score = 25
@@ -151,6 +165,7 @@ class AmountDeviationRule(FraudRule):
         stats = history.category_amount_stats(
             event.account_id,
             event.merchant_category,
+            event.currency,
             since=event.occurred_at - self.lookback,
             until=event.occurred_at,
         )
@@ -159,8 +174,8 @@ class AmountDeviationRule(FraudRule):
         average = stats.average.quantize(Decimal("0.01"))
         if event.amount > average * self.multiplier:
             return self._hit(
-                f"Amount {event.amount} is more than {self.multiplier}x the average of {average} "
-                f"across {stats.count} '{event.merchant_category}' transactions in the last "
-                f"{self.lookback.days} days."
+                f"Amount {event.amount} {event.currency} is more than {self.multiplier}x the "
+                f"average of {average} across {stats.count} '{event.merchant_category}' "
+                f"transactions in the last {self.lookback.days} days."
             )
         return None

@@ -2,6 +2,7 @@ import logging
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import exc as sa_exc
 
 from app.core.config import Settings
 from app.rules import FraudRule, RiskLevel, RuleEngine, RuleResult, Severity, build_rule_engine
@@ -79,6 +80,28 @@ def test_failing_rule_is_skipped_and_logged(caplog: pytest.LogCaptureFixture) ->
     )
 
 
+class _HistoryDownRule(FraudRule):
+    name = "history_down"
+    description = "history store fails"
+    severity = Severity.LOW
+    score = 10
+
+    def evaluate(self, event: TransactionEvent, history: TransactionHistory) -> RuleResult | None:
+        raise sa_exc.OperationalError("SELECT 1", {}, Exception("connection lost"))
+
+
+def test_infrastructure_errors_propagate_instead_of_being_skipped() -> None:
+    engine = RuleEngine(
+        [_FixedRule("hit", 20), _HistoryDownRule()],
+        medium_threshold=30,
+        high_threshold=60,
+        propagate=(sa_exc.SQLAlchemyError,),
+    )
+
+    with pytest.raises(sa_exc.OperationalError):
+        engine.evaluate(make_event(), FakeHistory())
+
+
 def test_rejects_duplicate_rule_names() -> None:
     with pytest.raises(ValueError, match="unique"):
         _engine(_FixedRule("same", 10), _FixedRule("same", 20))
@@ -87,18 +110,18 @@ def test_rejects_duplicate_rule_names() -> None:
 def test_build_rule_engine_honours_disabled_rules() -> None:
     settings = Settings(_env_file=None, disabled_rules={"velocity", "geo_velocity"})
 
-    names = {rule.name for rule in build_rule_engine(settings).rules}
+    names = {rule.name for rule in build_rule_engine(settings, propagate=()).rules}
 
     assert names == {"high_amount", "high_risk_category", "high_risk_country", "amount_deviation"}
 
 
 def test_build_rule_engine_rejects_unknown_disabled_rule() -> None:
     with pytest.raises(ValueError, match="not_a_rule"):
-        build_rule_engine(Settings(_env_file=None, disabled_rules={"not_a_rule"}))
+        build_rule_engine(Settings(_env_file=None, disabled_rules={"not_a_rule"}), propagate=())
 
 
 def test_default_engine_scores_combined_signals() -> None:
-    engine = build_rule_engine(Settings(_env_file=None))
+    engine = build_rule_engine(Settings(_env_file=None), propagate=())
     event = make_event(amount=Decimal("50000"), merchant_category="crypto", country="KP")
 
     evaluation = engine.evaluate(event, FakeHistory())

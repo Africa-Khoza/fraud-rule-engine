@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from anyio import to_thread
 from fastapi import FastAPI
 from opentelemetry.sdk.trace.export import SpanExporter
+from sqlalchemy.exc import SQLAlchemyError
 
 from app import __version__
 from app.api import health, v1
@@ -64,7 +65,7 @@ def create_app(
     app.state.settings = settings
     app.state.db_engine = db_engine
     app.state.session_factory = build_session_factory(db_engine)
-    app.state.rule_engine = build_rule_engine(settings)
+    app.state.rule_engine = build_rule_engine(settings, propagate=(SQLAlchemyError,))
 
     app.add_middleware(
         RequestObservabilityMiddleware, access_log_enabled=settings.access_log_enabled

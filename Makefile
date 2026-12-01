@@ -3,7 +3,7 @@ PYTHON ?= python3
 VENV := .venv
 BIN := $(VENV)/bin
 
-.PHONY: help install run migrate test lint format typecheck check up down logs test-docker
+.PHONY: help install run migrate test lint format typecheck check up down logs test-docker load chaos
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -34,7 +34,7 @@ typecheck: ## Static type checking
 
 check: lint typecheck test ## Everything CI would run
 
-up: ## Build and start the API and Postgres in Docker
+up: ## Build and start the full stack (API, gateway, Postgres, observability) in Docker
 	docker compose up --build -d
 
 down: ## Stop the Docker stack
@@ -42,6 +42,12 @@ down: ## Stop the Docker stack
 
 logs: ## Tail API logs
 	docker compose logs -f api
+
+load: ## Run the Locust load test against the gateway (LOAD_USERS, LOAD_DURATION, ...)
+	docker compose --profile load run --rm --no-deps loadtest
+
+chaos: ## Inject the full failure scenario into the running stack (run during `make load`)
+	scripts/chaos.sh scenario
 
 test-docker: ## Run the test suite in Docker against PostgreSQL
 	docker compose --profile test run --rm --build tests

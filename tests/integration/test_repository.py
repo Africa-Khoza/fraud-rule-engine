@@ -59,9 +59,10 @@ def test_category_amount_stats(db_session: Session) -> None:
     _store(db_session, transaction_id="a", amount=Decimal("10.00"))
     _store(db_session, transaction_id="b", amount=Decimal("30.00"))
     _store(db_session, transaction_id="c", amount=Decimal("1000.00"), merchant_category="travel")
+    _store(db_session, transaction_id="d", amount=Decimal("5000.00"), currency="USD")
 
     stats = TransactionRepository(db_session).category_amount_stats(
-        "acc_1", "groceries", since=BASE_TIME - minutes(60), until=BASE_TIME
+        "acc_1", "groceries", "ZAR", since=BASE_TIME - minutes(60), until=BASE_TIME
     )
 
     assert stats.count == 2
@@ -70,7 +71,7 @@ def test_category_amount_stats(db_session: Session) -> None:
 
 def test_category_amount_stats_empty(db_session: Session) -> None:
     stats = TransactionRepository(db_session).category_amount_stats(
-        "acc_1", "groceries", since=BASE_TIME - minutes(60), until=BASE_TIME
+        "acc_1", "groceries", "ZAR", since=BASE_TIME - minutes(60), until=BASE_TIME
     )
 
     assert stats.count == 0

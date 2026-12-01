@@ -28,9 +28,10 @@ groups:
         annotations:
           summary: "p99 ingest latency above 500ms"
 
+      # Sustained errors only (> 6/min); a lone blip retried by the client should not page.
       - alert: DatabaseErrors
-        expr: sum by (kind) (rate(db_errors_total[1m])) > 0
-        for: 30s
+        expr: sum by (kind) (rate(db_errors_total[1m])) > 0.1
+        for: 1m
         labels: { severity: critical }
         annotations:
           summary: "Database errors ({{ $labels.kind }}) are being returned to clients as 503s"
@@ -66,6 +67,15 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "Over half of new transactions are being flagged; possible attack or bad rule config"
+
+      # replicas x workers x (DB_POOL_SIZE + DB_MAX_OVERFLOW) must fit in max_connections; scaling
+      # out without raising it ends in connection refusals (503s) on the newest replicas.
+      - alert: PostgresConnectionsNearLimit
+        expr: sum(pg_stat_activity_count) / max(pg_settings_max_connections) > 0.8
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "PostgreSQL is above 80% of max_connections"
 
       - alert: PostgresDown
         expr: pg_up == 0

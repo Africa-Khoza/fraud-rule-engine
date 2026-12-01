@@ -166,6 +166,19 @@ class TestRetrieve:
     def test_list_rejects_oversized_page(self, client: TestClient) -> None:
         assert client.get(URL, params={"limit": 500}).status_code == 422
 
+    def test_category_filter_is_normalised_like_ingest(self, client: TestClient) -> None:
+        _ingest(client, merchant_category="Gift Cards")
+
+        page = client.get(URL, params={"merchant_category": "Gift-Cards"}).json()
+
+        assert [item["merchant_category"] for item in page["items"]] == ["gift_cards"]
+
+    def test_control_characters_are_rejected_not_500(self, client: TestClient) -> None:
+        # PostgreSQL rejects NUL in text parameters; that must be a 422, not a server error.
+        assert client.post(URL, json=make_payload(merchant_name="Shop\x00")).status_code == 422
+        assert client.get(URL, params={"account_id": "acc\x00"}).status_code == 422
+        assert client.get(f"{URL}/txn%00").status_code == 422
+
 
 def test_rules_endpoint_lists_active_rules(client: TestClient) -> None:
     response = client.get("/api/v1/rules")
@@ -180,7 +193,7 @@ def test_rules_endpoint_lists_active_rules(client: TestClient) -> None:
         "geo_velocity",
         "amount_deviation",
     }
-    assert rules["high_amount"]["parameters"] == {"threshold": "10000"}
+    assert rules["high_amount"]["parameters"] == {"threshold": "10000", "currency_thresholds": {}}
 
 
 def test_request_id_is_propagated(client: TestClient) -> None:

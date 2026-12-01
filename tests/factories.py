@@ -65,13 +65,14 @@ class FakeHistory:
         return PriorTransaction(country=latest.country, occurred_at=latest.occurred_at)
 
     def category_amount_stats(
-        self, account_id: str, category: str, since: datetime, until: datetime
+        self, account_id: str, category: str, currency: str, since: datetime, until: datetime
     ) -> AmountStats:
         amounts = [
             e.amount
             for e in self.events
             if e.account_id == account_id
             and e.merchant_category == category
+            and e.currency == currency
             and since <= e.occurred_at <= until
         ]
         if not amounts:

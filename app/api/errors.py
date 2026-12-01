@@ -7,10 +7,9 @@ from opentelemetry.trace import Status, StatusCode
 from psycopg import errors as pg_errors
 from sqlalchemy import exc as sa_exc
 
-from app.core.exceptions import ConflictError
-from app.core.logging import request_id_ctx
+from app.core.exceptions import ConflictError, InvalidQueryError
 from app.core.metrics import DB_ERRORS
-from app.core.tracing import current_trace_id
+from app.core.middleware import error_body
 
 logger = logging.getLogger(__name__)
 
@@ -32,8 +31,14 @@ def classify_db_error(exc: Exception) -> str:
 
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(ConflictError)
-    async def handle_conflict(request: Request, exc: ConflictError) -> JSONResponse:
+    async def handle_conflict(_request: Request, exc: ConflictError) -> JSONResponse:
         return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc)})
+
+    @app.exception_handler(InvalidQueryError)
+    async def handle_invalid_query(_request: Request, exc: InvalidQueryError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, content={"detail": str(exc)}
+        )
 
     async def handle_db_unavailable(request: Request, exc: Exception) -> JSONResponse:
         """Transient database failures are reported as retryable 503s, not opaque 500s.
@@ -50,16 +55,9 @@ def register_exception_handlers(app: FastAPI) -> None:
             exc_info=exc,
             extra={"db_error_kind": kind, "path": request.url.path},
         )
-        content = {
-            "detail": "Service temporarily unavailable, retry later",
-            "request_id": request_id_ctx.get(),
-        }
-        trace_id = current_trace_id()
-        if trace_id:
-            content["trace_id"] = trace_id
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content=content,
+            content=error_body("Service temporarily unavailable, retry later"),
             headers={"Retry-After": RETRY_AFTER_SECONDS},
         )
 

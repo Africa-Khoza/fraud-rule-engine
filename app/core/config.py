@@ -27,6 +27,12 @@ class Settings(BaseSettings):
     db_pool_recycle_seconds: int = Field(default=1800, ge=60)
     db_connect_timeout_seconds: int = Field(default=5, ge=1)
     db_statement_timeout_ms: int = Field(default=5000, ge=100)
+    db_lock_timeout_ms: int = Field(
+        default=1000,
+        ge=10,
+        description="Max wait for a lock (notably the per-account lock). Kept short so a burst "
+        "on one hot account fails fast with a retryable 503 instead of tying up the pool.",
+    )
     db_echo: bool = False
 
     threadpool_size: int | None = Field(
@@ -44,6 +50,10 @@ class Settings(BaseSettings):
     disabled_rules: set[str] = Field(default_factory=set)
 
     high_amount_threshold: Decimal = Field(default=Decimal("10000"), gt=0)
+    high_amount_currency_thresholds: dict[str, Decimal] = Field(
+        default_factory=dict,
+        description='Per-currency overrides, e.g. {"USD": "1000", "JPY": "150000"}.',
+    )
 
     high_risk_categories: set[str] = Field(
         default_factory=lambda: {"gambling", "crypto", "gift_cards", "money_transfer"}
@@ -76,10 +86,20 @@ class Settings(BaseSettings):
     def _normalise_countries(cls, value: set[str]) -> set[str]:
         return {country.strip().upper() for country in value}
 
+    @field_validator("high_amount_currency_thresholds")
+    @classmethod
+    def _normalise_currency_thresholds(cls, value: dict[str, Decimal]) -> dict[str, Decimal]:
+        normalised = {currency.strip().upper(): threshold for currency, threshold in value.items()}
+        if any(threshold <= 0 for threshold in normalised.values()):
+            raise ValueError("high_amount_currency_thresholds values must be positive")
+        return normalised
+
     @model_validator(mode="after")
-    def _check_risk_thresholds(self) -> "Settings":
+    def _check_consistency(self) -> "Settings":
         if self.risk_medium_threshold >= self.risk_high_threshold:
             raise ValueError("risk_medium_threshold must be lower than risk_high_threshold")
+        if self.db_lock_timeout_ms >= self.db_statement_timeout_ms:
+            raise ValueError("db_lock_timeout_ms must be lower than db_statement_timeout_ms")
         return self
 
 

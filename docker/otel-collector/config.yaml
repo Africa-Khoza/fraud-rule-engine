@@ -25,7 +25,7 @@ processors:
         numeric_attribute: { key: http.response.status_code, min_value: 400, max_value: 599 }
       - name: keep-slow
         type: latency
-        latency: { threshold_ms: 250 }
+        latency: { threshold_ms: 500 }
       - name: keep-flagged-high-risk
         type: string_attribute
         string_attribute: { key: fraud.risk_level, values: [high] }

@@ -12,7 +12,10 @@ def build_engine(settings: Settings) -> Engine:
     url = make_url(settings.database_url)
 
     if url.get_backend_name() == "sqlite":
-        kwargs: dict[str, Any] = {"connect_args": {"check_same_thread": False}}
+        kwargs: dict[str, Any] = {
+            "connect_args": {"check_same_thread": False},
+            "hide_parameters": True,
+        }
         if url.database in (None, "", ":memory:"):
             kwargs["poolclass"] = StaticPool
         return create_engine(url, echo=settings.db_echo, **kwargs)
@@ -20,6 +23,9 @@ def build_engine(settings: Settings) -> Engine:
     engine = create_engine(
         url,
         echo=settings.db_echo,
+        # Error messages (logged, and recorded on spans) would otherwise embed bound
+        # parameters: account ids, amounts and merchant names.
+        hide_parameters=True,
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_max_overflow,
         pool_timeout=settings.db_pool_timeout_seconds,
@@ -28,9 +34,15 @@ def build_engine(settings: Settings) -> Engine:
         connect_args={
             "connect_timeout": settings.db_connect_timeout_seconds,
             "application_name": settings.app_name,
-            # Bounds every statement, including waits on the per-account advisory lock, so a
-            # slow or wedged database surfaces as a fast, retryable 503 instead of piling up.
-            "options": f"-c statement_timeout={settings.db_statement_timeout_ms}",
+            # Bound every statement so a slow or wedged database surfaces as a fast, retryable
+            # 503 instead of piling up. Lock waits (the per-account advisory lock, or an insert
+            # racing on the same transaction_id) get a much shorter bound: a waiter holds a
+            # pooled connection and a worker thread, so a burst on one hot account must not be
+            # able to starve every other account served by the same worker.
+            "options": (
+                f"-c statement_timeout={settings.db_statement_timeout_ms} "
+                f"-c lock_timeout={settings.db_lock_timeout_ms}"
+            ),
         },
     )
     _instrument_pool(engine)

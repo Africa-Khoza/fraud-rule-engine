@@ -8,9 +8,11 @@ from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 from psycopg import errors as pg_errors
 from sqlalchemy import exc as sa_exc
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from app.api.deps import get_transaction_service
-from tests.factories import make_payload
+from tests.factories import FakeHistory, make_event, make_payload
 
 URL = "/api/v1/transactions"
 
@@ -76,6 +78,38 @@ def test_unexpected_errors_return_traceable_500(
         r.message == "unhandled error" and r.exc_info and r.exc_info[0] is RuntimeError
         for r in caplog.records
     )
+
+
+class _UnavailableHistory(FakeHistory):
+    def count_transactions(self, *_: object, **__: object) -> int:
+        raise sa_exc.OperationalError("SELECT 1", {}, Exception("connection lost"))
+
+
+def test_app_rule_engine_propagates_database_errors(app: FastAPI) -> None:
+    # Swallowed as a "failed rule", the event would be stored with an incomplete evaluation.
+    with pytest.raises(sa_exc.OperationalError):
+        app.state.rule_engine.evaluate(make_event(), _UnavailableHistory())
+
+
+def test_database_errors_do_not_leak_bound_parameters(db_session: Session) -> None:
+    # The exception text is logged and recorded on spans; parameters would carry customer data.
+    with pytest.raises(sa_exc.DBAPIError) as excinfo:
+        db_session.execute(
+            text("SELECT * FROM no_such_table WHERE account_id = :account_id"),
+            {"account_id": "acc_secret_42"},
+        )
+
+    assert "acc_secret_42" not in str(excinfo.value)
+    db_session.rollback()
+
+
+def test_unknown_http_methods_do_not_create_metric_series(client: TestClient) -> None:
+    client.request("BREW", URL)
+
+    body = client.get("/metrics").text
+
+    assert 'method="BREW"' not in body
+    assert 'method="OTHER"' in body
 
 
 def test_oversized_body_is_rejected(client: TestClient) -> None:

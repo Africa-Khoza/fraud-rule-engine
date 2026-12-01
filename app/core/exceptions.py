@@ -1,6 +1,6 @@
-class DomainError(Exception):
-    """Base class for errors that map to a well-defined API response."""
+class ConflictError(Exception):
+    """The request conflicts with state that already exists (mapped to 409)."""
 
 
-class ConflictError(DomainError):
-    """The request conflicts with state that already exists."""
+class InvalidQueryError(ValueError):
+    """A search/list query is malformed (mapped to 422)."""

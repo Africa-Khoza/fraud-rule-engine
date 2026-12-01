@@ -45,11 +45,18 @@ class RuleEngine:
     """Runs every configured rule against an event and aggregates the outcome into a risk score.
 
     Results are ordered by descending score. A rule that raises is logged and skipped so that a
-    single faulty rule cannot halt ingestion.
+    single faulty rule cannot halt ingestion. Exceptions of a `propagate` type (infrastructure
+    failures of the history store) are re-raised instead: the event must then be retried, not
+    stored with an incomplete evaluation, and on PostgreSQL the failed statement has aborted the
+    surrounding database transaction anyway.
     """
 
     def __init__(
-        self, rules: Sequence[FraudRule], medium_threshold: int, high_threshold: int
+        self,
+        rules: Sequence[FraudRule],
+        medium_threshold: int,
+        high_threshold: int,
+        propagate: tuple[type[Exception], ...] = (),
     ) -> None:
         names = [rule.name for rule in rules]
         if len(names) != len(set(names)):
@@ -59,6 +66,7 @@ class RuleEngine:
         self._rules = tuple(rules)
         self._medium_threshold = medium_threshold
         self._high_threshold = high_threshold
+        self._propagate = propagate
 
     @property
     def rules(self) -> tuple[FraudRule, ...]:
@@ -72,6 +80,8 @@ class RuleEngine:
                 started = time.perf_counter()
                 try:
                     result = rule.evaluate(event, history)
+                except self._propagate:
+                    raise
                 except Exception as exc:
                     RULE_ERRORS.labels(rule.name).inc()
                     span.record_exception(exc, attributes={"fraud.rule": rule.name})
@@ -112,9 +122,13 @@ class RuleEngine:
         return RiskLevel.NONE
 
 
-def build_rule_engine(settings: Settings) -> RuleEngine:
+def build_rule_engine(settings: Settings, *, propagate: tuple[type[Exception], ...]) -> RuleEngine:
+    """`propagate`: the history store's infrastructure errors (see `RuleEngine`)."""
     available: list[FraudRule] = [
-        HighAmountRule(threshold=settings.high_amount_threshold),
+        HighAmountRule(
+            threshold=settings.high_amount_threshold,
+            currency_thresholds=settings.high_amount_currency_thresholds,
+        ),
         HighRiskCategoryRule(categories=settings.high_risk_categories),
         HighRiskCountryRule(countries=settings.high_risk_countries),
         VelocityRule(
@@ -137,4 +151,5 @@ def build_rule_engine(settings: Settings) -> RuleEngine:
         rules=[rule for rule in available if rule.name not in settings.disabled_rules],
         medium_threshold=settings.risk_medium_threshold,
         high_threshold=settings.risk_high_threshold,
+        propagate=propagate,
     )

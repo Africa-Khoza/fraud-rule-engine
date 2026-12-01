@@ -1,6 +1,7 @@
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, fields
+from datetime import datetime
 
 from opentelemetry import trace
 from sqlalchemy.exc import IntegrityError
@@ -15,8 +16,8 @@ from app.core.metrics import (
 from app.core.time import ensure_utc
 from app.models import FraudFlag, Transaction
 from app.repositories import PageCursor, TransactionFilters, TransactionRepository
-from app.rules import RuleEngine
-from app.schemas import IngestOutcome, TransactionCreate
+from app.rules import RiskLevel, RuleEngine, TransactionEvent
+from app.schemas import IngestOutcome, TransactionCreate, normalise_category
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -91,35 +92,55 @@ class TransactionService:
         return self._repository.get_by_transaction_id(transaction_id)
 
     def search(
-        self, filters: TransactionFilters, limit: int, after: PageCursor | None = None
-    ) -> tuple[list[Transaction], PageCursor | None]:
-        return self._repository.search(filters, limit=limit, after=after)
+        self,
+        *,
+        account_id: str | None = None,
+        is_flagged: bool | None = None,
+        risk_level: RiskLevel | None = None,
+        merchant_category: str | None = None,
+        rule_name: str | None = None,
+        occurred_from: datetime | None = None,
+        occurred_to: datetime | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> tuple[list[Transaction], str | None]:
+        """Translate list filters and cursor into a page of transactions.
+
+        Raises `InvalidQueryError` for a malformed cursor or inverted time range.
+        """
+        filters = TransactionFilters(
+            account_id=account_id,
+            is_flagged=is_flagged,
+            risk_level=risk_level.value if risk_level else None,
+            merchant_category=(
+                normalise_category(merchant_category) if merchant_category else None
+            ),
+            rule_name=rule_name,
+            occurred_from=occurred_from,
+            occurred_to=occurred_to,
+        )
+        after = PageCursor.decode(cursor) if cursor else None
+        items, next_cursor = self._repository.search(filters, limit=limit, after=after)
+        return items, next_cursor.encode() if next_cursor else None
 
     def _process(self, payload: TransactionCreate) -> tuple[Transaction, bool]:
-        existing = self._repository.get_by_transaction_id(payload.transaction_id)
+        event = payload.to_event()
+        existing = self._repository.get_by_transaction_id(event.transaction_id)
         if existing is not None:
-            return self._replay(existing, payload), False
+            return self._replay(existing, event), False
 
         lock_started = time.perf_counter()
-        self._repository.lock_account(payload.account_id)
+        self._repository.lock_account(event.account_id)
         ACCOUNT_LOCK_WAIT.observe(time.perf_counter() - lock_started)
 
         # A concurrent request for the same event may have committed while we waited.
-        existing = self._repository.get_by_transaction_id(payload.transaction_id)
+        existing = self._repository.get_by_transaction_id(event.transaction_id)
         if existing is not None:
-            return self._replay(existing, payload), False
+            return self._replay(existing, event), False
 
-        evaluation = self._rule_engine.evaluate(payload.to_event(), self._repository)
+        evaluation = self._rule_engine.evaluate(event, self._repository)
         transaction = Transaction(
-            transaction_id=payload.transaction_id,
-            account_id=payload.account_id,
-            amount=payload.amount,
-            currency=payload.currency,
-            merchant_name=payload.merchant_name,
-            merchant_category=payload.merchant_category,
-            channel=payload.channel.value,
-            country=payload.country,
-            occurred_at=payload.occurred_at,
+            **asdict(event),
             risk_score=evaluation.risk_score,
             risk_level=evaluation.risk_level.value,
             is_flagged=evaluation.is_flagged,
@@ -140,10 +161,10 @@ class TransactionService:
         except IntegrityError:
             # Same transaction_id committed concurrently under a different account lock.
             self._session.rollback()
-            existing = self._repository.get_by_transaction_id(payload.transaction_id)
+            existing = self._repository.get_by_transaction_id(event.transaction_id)
             if existing is None:
                 raise
-            return self._replay(existing, payload), False
+            return self._replay(existing, event), False
 
         logger.log(
             logging.INFO if evaluation.is_flagged else logging.DEBUG,
@@ -158,29 +179,25 @@ class TransactionService:
         )
         return transaction, True
 
-    def _replay(self, existing: Transaction, payload: TransactionCreate) -> Transaction:
-        if not _is_same_event(existing, payload):
+    def _replay(self, existing: Transaction, event: TransactionEvent) -> Transaction:
+        if not _is_same_event(existing, event):
             logger.warning(
                 "transaction_id reused for a different event",
-                extra={"transaction_id": payload.transaction_id},
+                extra={"transaction_id": event.transaction_id},
             )
             raise ConflictError(
-                f"Transaction '{payload.transaction_id}' already exists with different details."
+                f"Transaction '{event.transaction_id}' already exists with different details."
             )
         logger.debug(
-            "duplicate transaction ignored", extra={"transaction_id": payload.transaction_id}
+            "duplicate transaction ignored", extra={"transaction_id": event.transaction_id}
         )
         return existing
 
 
-def _is_same_event(existing: Transaction, payload: TransactionCreate) -> bool:
-    return (
-        existing.account_id == payload.account_id
-        and existing.amount == payload.amount
-        and existing.currency == payload.currency
-        and existing.merchant_name == payload.merchant_name
-        and existing.merchant_category == payload.merchant_category
-        and existing.channel == payload.channel.value
-        and existing.country == payload.country
-        and ensure_utc(existing.occurred_at) == payload.occurred_at
-    )
+_EVENT_FIELDS = tuple(field.name for field in fields(TransactionEvent))
+
+
+def _is_same_event(existing: Transaction, event: TransactionEvent) -> bool:
+    stored = {name: getattr(existing, name) for name in _EVENT_FIELDS}
+    stored["occurred_at"] = ensure_utc(existing.occurred_at)
+    return stored == asdict(event)

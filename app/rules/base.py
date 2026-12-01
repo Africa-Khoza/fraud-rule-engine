@@ -69,7 +69,7 @@ class TransactionHistory(Protocol):
     ) -> PriorTransaction | None: ...
 
     def category_amount_stats(
-        self, account_id: str, category: str, since: datetime, until: datetime
+        self, account_id: str, category: str, currency: str, since: datetime, until: datetime
     ) -> AmountStats: ...
 
 

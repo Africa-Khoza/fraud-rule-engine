@@ -18,8 +18,28 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+def _drop_if_invalid(name: str) -> None:
+    """A failed CREATE INDEX CONCURRENTLY leaves an INVALID index behind, which `if_not_exists`
+    would then silently keep (the planner never uses it). Drop it so a re-run rebuilds it."""
+    bind = op.get_bind()
+    if bind.dialect.name != "postgresql":
+        return
+    invalid = bind.scalar(
+        sa.text(
+            "SELECT NOT i.indisvalid FROM pg_index i "
+            "JOIN pg_class c ON c.oid = i.indexrelid "
+            "WHERE c.relname = :name AND c.relnamespace = to_regnamespace(current_schema())"
+        ),
+        {"name": name},
+    )
+    if invalid:
+        op.drop_index(name, table_name="transactions", postgresql_concurrently=True)
+
+
 def upgrade() -> None:
     with op.get_context().autocommit_block():
+        _drop_if_invalid("ix_transactions_occurred_at_id")
+        _drop_if_invalid("ix_transactions_flagged_occurred_at_id")
         op.create_index(
             "ix_transactions_occurred_at_id",
             "transactions",

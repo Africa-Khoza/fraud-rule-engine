@@ -70,7 +70,7 @@ services:
     image: fraud-rule-engine:latest
     environment: *api-env
     deploy:
-      replicas: ${API_REPLICAS:-2}
+      replicas: ${API_REPLICAS:-3}
       resources:
         limits:
           cpus: "${API_CPUS:-1.5}"
@@ -110,6 +110,13 @@ services:
 
   jaeger:
     image: jaegertracing/jaeger:2.23.0
+    command: ["--config=/etc/jaeger/config.yaml"]
+    volumes:
+      - ./docker/jaeger/config.yaml:/etc/jaeger/config.yaml:ro
+    deploy:
+      resources:
+        limits:
+          memory: 1G
     ports:
       - "${JAEGER_PORT:-16686}:16686"
     restart: unless-stopped

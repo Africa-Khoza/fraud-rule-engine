@@ -1,4 +1,3 @@
-import json
 import logging
 import re
 import time
@@ -7,6 +6,7 @@ import uuid
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 from starlette.datastructures import MutableHeaders
+from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.logging import request_id_ctx
@@ -19,6 +19,8 @@ REQUEST_ID_HEADER = "x-request-id"
 TRACE_ID_HEADER = "x-trace-id"
 _VALID_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _UNINSTRUMENTED_PATHS = frozenset({"/metrics", "/health/live", "/health/ready"})
+# The method is client-controlled (any token is accepted), so it is bounded before use as a label.
+_KNOWN_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
 
 
 class RequestObservabilityMiddleware:
@@ -69,14 +71,16 @@ class RequestObservabilityMiddleware:
                 "unhandled error", extra={"method": scope["method"], "path": scope["path"]}
             )
             if not response_started:
-                await _send_json_error(send_with_ids, 500, "Internal server error", request_id)
+                response = JSONResponse(error_body("Internal server error"), status_code=500)
+                await response(scope, receive, send_with_ids)
         finally:
             duration = time.perf_counter() - started
             route = _route_template(scope)
             if instrumented:
+                method = scope["method"] if scope["method"] in _KNOWN_METHODS else "OTHER"
                 HTTP_REQUESTS_IN_PROGRESS.dec()
-                HTTP_REQUESTS.labels(scope["method"], route, str(status_code)).inc()
-                HTTP_REQUEST_DURATION.labels(scope["method"], route).observe(duration)
+                HTTP_REQUESTS.labels(method, route, str(status_code)).inc()
+                HTTP_REQUEST_DURATION.labels(method, route).observe(duration)
             self._log(scope, route, status_code, duration)
             request_id_ctx.reset(token)
 
@@ -102,23 +106,13 @@ class RequestObservabilityMiddleware:
         )
 
 
-async def _send_json_error(send: Send, status_code: int, detail: str, request_id: str) -> None:
-    body: dict[str, str] = {"detail": detail, "request_id": request_id}
+def error_body(detail: str) -> dict[str, str | None]:
+    """Server-error payload carrying the ids that locate the call in the logs and traces."""
+    body = {"detail": detail, "request_id": request_id_ctx.get()}
     trace_id = current_trace_id()
     if trace_id:
         body["trace_id"] = trace_id
-    payload = json.dumps(body).encode()
-    await send(
-        {
-            "type": "http.response.start",
-            "status": status_code,
-            "headers": [
-                (b"content-type", b"application/json"),
-                (b"content-length", str(len(payload)).encode()),
-            ],
-        }
-    )
-    await send({"type": "http.response.body", "body": payload})
+    return body
 
 
 def _route_template(scope: Scope) -> str:
