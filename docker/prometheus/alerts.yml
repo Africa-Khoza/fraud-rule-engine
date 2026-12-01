@@ -1,0 +1,75 @@
+groups:
+  - name: fraud-rule-engine
+    rules:
+      - alert: ApiInstanceDown
+        expr: up{job="fraud-api"} == 0
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "API replica {{ $labels.instance }} is not responding to scrapes"
+
+      - alert: High5xxRate
+        expr: |
+          sum(rate(http_requests_total{status=~"5.."}[1m]))
+            / clamp_min(sum(rate(http_requests_total[1m])), 1e-9) > 0.01
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "More than 1% of requests are failing with 5xx"
+          description: "Check db_errors_total by kind and Jaeger for traces with status=error."
+
+      - alert: IngestLatencyHigh
+        expr: |
+          histogram_quantile(0.99, sum by (le) (
+            rate(http_request_duration_seconds_bucket{route="/api/v1/transactions",method="POST"}[1m])
+          )) > 0.5
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "p99 ingest latency above 500ms"
+
+      - alert: DatabaseErrors
+        expr: sum by (kind) (rate(db_errors_total[1m])) > 0
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "Database errors ({{ $labels.kind }}) are being returned to clients as 503s"
+
+      - alert: DatabasePoolSaturated
+        expr: sum(db_pool_connections_checked_out) / sum(db_pool_connections_capacity) > 0.9
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "DB connection pools are over 90% utilised; scale out or raise pool sizes"
+
+      - alert: FraudRuleFailing
+        expr: sum by (rule) (rate(fraud_rule_errors_total[5m])) > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Rule {{ $labels.rule }} is raising; transactions are evaluated without it"
+
+      - alert: HotAccountLockContention
+        expr: |
+          histogram_quantile(0.99, sum by (le) (rate(fraud_account_lock_wait_seconds_bucket[1m]))) > 0.1
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "p99 per-account lock wait above 100ms; a few accounts are receiving bursts"
+
+      - alert: FlaggedRateAnomaly
+        expr: |
+          sum(rate(fraud_transactions_processed_total{outcome="created",risk_level!="none"}[5m]))
+            / clamp_min(sum(rate(fraud_transactions_processed_total{outcome="created"}[5m])), 1e-9)
+            > 0.5
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Over half of new transactions are being flagged; possible attack or bad rule config"
+
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 15s
+        labels: { severity: critical }
+        annotations:
+          summary: "PostgreSQL is unreachable"

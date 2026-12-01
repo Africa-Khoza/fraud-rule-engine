@@ -1,0 +1,66 @@
+# Receives spans from every API worker, decides per *complete trace* what to keep, and forwards
+# to Jaeger. Tail sampling keeps 100% of failed and slow requests (the ones you need to debug)
+# while only a fraction of healthy traffic is stored, which keeps tracing affordable at volume.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+  tail_sampling:
+    decision_wait: 5s
+    num_traces: 200000
+    expected_new_traces_per_sec: 2000
+    policies:
+      - name: keep-errors
+        type: status_code
+        status_code: { status_codes: [ERROR] }
+      - name: keep-client-and-server-errors
+        type: numeric_attribute
+        numeric_attribute: { key: http.response.status_code, min_value: 400, max_value: 599 }
+      - name: keep-slow
+        type: latency
+        latency: { threshold_ms: 250 }
+      - name: keep-flagged-high-risk
+        type: string_attribute
+        string_attribute: { key: fraud.risk_level, values: [high] }
+      - name: sample-the-rest
+        type: probabilistic
+        probabilistic: { sampling_percentage: 10 }
+  batch:
+    send_batch_size: 1024
+    timeout: 2s
+
+exporters:
+  otlphttp/jaeger:
+    endpoint: http://jaeger:4318
+    retry_on_failure:
+      enabled: true
+    sending_queue:
+      enabled: true
+      queue_size: 5000
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, tail_sampling, batch]
+      exporters: [otlphttp/jaeger]
+  telemetry:
+    metrics:
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
